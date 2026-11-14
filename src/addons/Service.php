@@ -31,6 +31,23 @@ class Service extends \think\Service
     }
 
     /**
+     * 按规则模板里的变量名，生成统一的变量匹配规则
+     *
+     * 与地址生成共用 addon_rewrite_pattern()，保证「能生成的地址」一定「能被匹配」。
+     */
+    private function routeVarPattern(string $rule): array
+    {
+        $pattern = [];
+        if (preg_match_all('/<([A-Za-z_][A-Za-z0-9_]*)>/', $rule, $m)) {
+            $charset = function_exists('addon_rewrite_pattern') ? addon_rewrite_pattern() : '[\w.\-]+';
+            foreach (array_unique($m[1]) as $name) {
+                $pattern[$name] = $charset;
+            }
+        }
+        return $pattern;
+    }
+
+    /**
      * 注册插件系统
      * 该方法初始化插件的各个组成部分,包括加载语言包、自动加载插件、加载插件事件和服务
      * 它还绑定了插件服务到应用容器
@@ -118,6 +135,7 @@ class Service extends \think\Service
                                 // 动态注册域名的路由规则
                                 foreach ($rules as $k => $rule) {
                                     $route->rule($k, $execute)
+                                        ->pattern($this->routeVarPattern((string)$k))
                                         ->name($k)
                                         ->completeMatch(true)
                                         ->append($rule);
@@ -133,6 +151,7 @@ class Service extends \think\Service
                             continue;
                         }
                         $route->rule($key, $execute)
+                            ->pattern($this->routeVarPattern((string)$key))
                             ->name($key)
                             ->completeMatch(true)
                             ->append([

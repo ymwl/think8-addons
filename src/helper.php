@@ -382,12 +382,28 @@ if (!function_exists('get_addons_class')) {
 }
 
 
+if (!function_exists('addon_rewrite_pattern')) {
+    /**
+     * 伪静态路由变量的默认匹配字符集（全框架唯一来源）
+     *
+     * 地址生成（addon_rewrite_usable）与路由注册（Service::boot）共用这一份，
+     * 避免「生成端放行、匹配端拦截」两边尺子不一致。
+     * 只含 URL 路径段安全字符：字母、数字、下划线、点、横杠。
+     *
+     * @return string 不含 ^ $ 边界的正则字符类片段
+     */
+    function addon_rewrite_pattern()
+    {
+        return '[\w.\-]+';
+    }
+}
+
 if (!function_exists('addon_rewrite_usable')) {
     /**
      * 判断参数值能否作为伪静态规则的路径段占位符
      *
-     * 判据与 think\Route 的 default_route_pattern 保持一致（默认 [\w\.]+），
-     * 即只允许字母、数字、下划线、点；含逗号、斜杠、问号、井号或其它字符的值
+     * 判据与路由注册共用 addon_rewrite_pattern()（默认 [\w.\-]+），
+     * 即允许字母、数字、下划线、点、横杠；含逗号、斜杠、问号、井号或其它字符的值
      * 无法被路由规则捕获，这类参数须留在查询串中传递。
      *
      * @param mixed $value 参数值
@@ -398,7 +414,7 @@ if (!function_exists('addon_rewrite_usable')) {
         if ($value === null || $value === '' || is_array($value)) {
             return false;
         }
-        return preg_match('/^[\w\.]+$/', (string)$value) === 1;
+        return preg_match('/^' . addon_rewrite_pattern() . '$/', (string)$value) === 1;
     }
 }
 
@@ -660,7 +676,12 @@ if (!function_exists('addon_url')) {
         }
 
         if ($domain) {
-            $path = app()->request->domain() . $path;
+            if (is_string($domain)) {
+                // 传入字符串时直接作为域名前缀（应含协议头，如 http://example.com）
+                $path = rtrim($domain, '/') . $path;
+            } else {
+                $path = app()->request->domain() . $path;
+            }
         }
 
         return $path;

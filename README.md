@@ -1,8 +1,16 @@
 ### ThinkPHP 8.0.0+ Addons Package
 
-当前版本：`v1.2.4`
+当前版本：`v1.2.5`
 
 #### 更新日志
+
+**v1.2.5**（2026-11-14）
+- **新增 `addon_rewrite_pattern()`：伪静态路由变量的匹配字符集改为全框架唯一来源（修复带横杠的参数值 404）**：此前地址生成端 `addon_rewrite_usable()` 自己写死 `[\w\.]+`，路由注册端沿用框架 `default_route_pattern`（同样不含横杠），两侧对「什么值能当路径段」各写各的。溯源码带连字符（老 UUID 码、企业自有码都可能有）时，`completeMatch(true)` 会让整条规则匹配失败，请求退回控制器解析并 404
+- 统一字符集放宽为 `[\w.\-]+`（字母、数字、下划线、点、横杠）：`addon_rewrite_usable()` 与 `Service::boot()` 注册路由时都只读这一个函数，保证「能生成的地址」一定「能被匹配」，不再出现生成端放行、匹配端拦截
+- `Service` 新增私有方法 `routeVarPattern()`：从规则模板中抓 `<name>` 变量名，按上述字符集生成 `->pattern()`，插件前台路由与域名路由两处注册均已挂上；`addon_rewrite_pattern()` 不存在时降级为字面量 `[\w.\-]+`
+- **增强 `addon_url()` 第三个参数（无破坏性变更）**：传 `true` 时行为不变（取当前请求域名）；传字符串时直接用它作域名前缀（去尾部 `/` 后拼接），供命令行等没有请求上下文的场景显式传入站点域名（如 `config('app.app_host')`），避免无 Host 时退化成 `http:///...` 畸形地址
+- `think\addons\Controller::__construct()` 参数改为显式可空 `?App $app = null`，消除 PHP 8.4 对隐式可空的废弃告警
+- `Version::VERSION` 同步更新为 `1.2.5`（与 tag 同步）
 
 **v1.2.4**（2026-09-28）
 - **修复插件前台视图过滤器（`filter`）不生效，并统一视图对象语义（无破坏性变更）**：控制器基类 `think\addons\Controller` 的 `$this->view` 由「模板驱动实例」改为「视图管理器（`think\View` 外壳）」。原写法 `$this->view = View::engine('Think')` 持有的是 `think\view\driver\Think` 驱动，其 `fetch()` / `display()` 返回 `void` 且直接输出，绕过了 `think\View` 外壳的 `getContent()`——而 `getContent()` 既是视图 `filter` 的唯一执行点、又自带输出缓冲（v1.2.3 的 `display()` 修复正是为此在基类内自行兜底）
