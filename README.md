@@ -1,8 +1,14 @@
 ### ThinkPHP 8.0.0+ Addons Package
 
-当前版本：`v1.2.5`
+当前版本：`v1.2.6`
 
 #### 更新日志
+
+**v1.2.6**（2026-12-01）
+- **启动提速：`Service::getAddonsDirList()` 改轻量扫描，后台与前台每个请求省约 130 毫秒**：原实现调 `FileHelper::getFolder()`，会为插件目录下每个子目录递归遍历全部子文件计算体积，并采集 20 项元数据（体积、atime/mtime/ctime、可读可写、inode、owner 等）；而本类 6 处调用（`loadService`/`autoload`/`loadRoutes`/`loadCommand`/`loadFun`/`loadConfig`）实际只用到 `type` 与 `path_name` 两个字段。7 个插件、395 个文件的实测代价是每请求 130 毫秒，且属固定成本——插件越多越慢
+- 新增私有方法 `scanAddonsDir()`：`realpath` + `scandir` 只取目录项，返回 `type`/`name`/`path_name` 三项，实测 1.3 毫秒；新旧实现返回的插件目录路径集合逐个比对完全一致
+- 影响面仅限启动阶段的目录枚举：`helper.php` 的 `get_addons_list()`（后台插件列表页显示体积，带 `addons_list` 缓存）仍走 `FileHelper::getFolder()`，体积数据不变
+- 一处可感知变化：插件枚举顺序由「按格式化体积降序」（文件大小一变顺序就漂）改为「按目录名」，钩子注册先后因此稳定可预期
 
 **v1.2.5**（2026-11-14）
 - **新增 `addon_rewrite_pattern()`：伪静态路由变量的匹配字符集改为全框架唯一来源（修复带横杠的参数值 404）**：此前地址生成端 `addon_rewrite_usable()` 自己写死 `[\w\.]+`，路由注册端沿用框架 `default_route_pattern`（同样不含横杠），两侧对「什么值能当路径段」各写各的。溯源码带连字符（老 UUID 码、企业自有码都可能有）时，`completeMatch(true)` 会让整条规则匹配失败，请求退回控制器解析并 404
