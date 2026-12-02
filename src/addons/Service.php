@@ -6,7 +6,6 @@ namespace think\addons;
 
 use think\Route;
 use think\facade\Lang;
-use think\facade\Cache;
 use think\facade\Event;
 use think\facade\Config;
 use think\addons\middleware\Addons;
@@ -21,6 +20,13 @@ class Service extends \think\Service
 {
     protected $addons_path;
     protected $addonsDirCache = null;
+
+    /**
+     * 「已安装且已启用」插件名单（插件名 => true），每请求只算一次
+     *
+     * @var array|null
+     */
+    protected $activeAddons = null;
 
     private function getAddonsDirList()
     {
@@ -198,10 +204,10 @@ class Service extends \think\Service
 
     /**
      * 插件事件加载函数
-     * 本函数负责根据当前应用的调试状态,从缓存或配置中加载插件的事件钩子,并触发相应的插件事件
+     * 本函数负责从 addons 配置加载插件的事件钩子,并触发相应的插件事件（映射由 autoload() 按启用状态每请求重建）
      * 
-     * - 当应用处于调试模式时,不使用缓存,直接从配置加载钩子信息
-     * - 当应用不在调试模式时,优先从缓存中加载钩子信息,若缓存中不存在则从配置中加载并缓存
+     * - 钩子映射不再缓存：autoload() 每请求按「已安装且已启用」重建；缓存没有失效点，
+     *   会让「启用/停用插件」「给 Plugin.php 新增钩子方法」在非调试模式下一直不生效
      * - 对于配置中的钩子信息,进行处理,确保其格式适合事件监听器的期望
      * - 如果存在'AddonsInit'钩子,触发该钩子对应的插件事件
      * - 最后,注册处理所有钩子事件的监听器
@@ -210,26 +216,21 @@ class Service extends \think\Service
      */
     private function loadEvent()
     {
-        // 根据应用的调试状态决定是否使用缓存中的钩子信息
-        $hooks = $this->app->isDebug() ? [] : Cache::get('hooks', []);
-        // 如果缓存中没有钩子信息,则从配置中加载并处理钩子信息
-        if (empty($hooks)) {
-            $hooks = (array) Config::get('addons.hooks', []);
-            // 初始化钩子
-            foreach ($hooks as $key => $values) {
-                // 将字符串格式的钩子转换为数组格式
-                if (is_string($values)) {
-                    $values = explode(',', $values);
-                } else {
-                    $values = (array) $values;
-                }
-                // 处理钩子信息,格式化为事件监听器的期望格式
-                $hooks[$key] = array_filter(array_map(function ($v) use ($key) {
-                    return [get_addons_class($v), $key];
-                }, $values));
+        // 钩子映射每请求由 autoload() 按「已安装且已启用」重建并写进 addons 配置，
+        // 这里直接取用；不再读写 hooks 缓存（缓存没有失效点，见方法注释）。
+        $hooks = (array) Config::get('addons.hooks', []);
+        // 初始化钩子
+        foreach ($hooks as $key => $values) {
+            // 将字符串格式的钩子转换为数组格式
+            if (is_string($values)) {
+                $values = explode(',', $values);
+            } else {
+                $values = (array) $values;
             }
-            // 将处理后的钩子信息缓存起来
-            Cache::set('hooks', $hooks);
+            // 处理钩子信息,格式化为事件监听器的期望格式
+            $hooks[$key] = array_filter(array_map(function ($v) use ($key) {
+                return [get_addons_class($v), $key];
+            }, $values));
         }
         // 如果存在'AddonsInit'钩子,触发该钩子对应的插件事件
         if (isset($hooks['AddonsInit'])) {
@@ -253,9 +254,14 @@ class Service extends \think\Service
         $bind = [];
         // 配置
         $results = $this->getAddonsDirList();
+        $active     = $this->activeAddonMap();
         if (!empty($results)) {
             foreach ($results as $k => $v) {
                 if ($v['type'] == 'dir') {
+                    // 停用/未安装的插件不挂服务
+                    if (!isset($active[pathinfo($v['path_name'], PATHINFO_FILENAME)])) {
+                        continue;
+                    }
                     $service_file = join(DIRECTORY_SEPARATOR, [$v['path_name'], 'service.json']);
                     if (is_file($service_file)) {
                         $content = file_get_contents($service_file);
@@ -290,11 +296,17 @@ class Service extends \think\Service
         // 获取ThinkPHP自带的插件类方法作为基线,用于后续比较
         $base = get_class_methods("\\think\\Addons");
         // 遍历插件目录下的所有文件,以寻找和注册插件的钩子
-        $list = $this->getAddonsDirList();
+        $list   = $this->getAddonsDirList();
+        // 只有已安装且已启用的插件才登记钩子（停用/未安装的插件目录不参与）
+        $active = $this->activeAddonMap();
         if (!empty($list)) {
             foreach ($list as $k => $v) {
                 if ($v['type'] == 'dir') {
                     $name = pathinfo($v['path_name'], PATHINFO_FILENAME);
+                    // 停用/未安装的插件不登记钩子：目录还留着，也不该在运行时被调到
+                    if (!isset($active[$name])) {
+                        continue;
+                    }
                     $plugin = join(DIRECTORY_SEPARATOR, [$v['path_name'], 'Plugin.php']);
                     // 如果文件名是plugin.php,则认为该文件定义了插件的钩子方法
                     if (is_file($plugin)) {
@@ -326,15 +338,52 @@ class Service extends \think\Service
     }
 
     /**
+     * 取出「已安装且已启用」的插件名集合（每请求只算一次）
+     *
+     * 停用或未安装的插件即使目录还留在 addons/ 下，也不该在运行时被调到：
+     * 钩子、函数文件、路由文件、服务绑定、命令、控制台配置都按这份名单过滤。
+     *
+     * 状态直接读各插件的 info.json，不经过 addons_list 缓存：那个缓存被后台清空后
+     * 会走一遍全目录递归扫描（7 个插件 395 个文件实测 130 毫秒），而本方法在启动期
+     * 被调用，替后台买单的会是下一个普通请求；7 个小文件直接读约几十微秒。
+     *
+     * @return array 插件名 => true
+     */
+    private function activeAddonMap(): array
+    {
+        if ($this->activeAddons !== null) {
+            return $this->activeAddons;
+        }
+        $map = [];
+        foreach ($this->getAddonsDirList() as $dir) {
+            $name     = pathinfo($dir['path_name'], PATHINFO_FILENAME);
+            $infoFile = join(DIRECTORY_SEPARATOR, [$dir['path_name'], 'info.json']);
+            if (!is_file($infoFile)) {
+                continue;
+            }
+            $info = json_decode((string) file_get_contents($infoFile), true) ?: [];
+            if (!empty($info['install']) && !empty($info['status'])) {
+                $map[$name] = true;
+            }
+        }
+        return $this->activeAddons = $map;
+    }
+
+    /**
      * 自定义路由文件
      */
     private function loadRoutes()
     {
         // 配置
         $addons_dir = $this->getAddonsDirList();
+        $active     = $this->activeAddonMap();
         if (!empty($addons_dir)) {
             foreach ($addons_dir as $k => $v) {
                 if ($v['type'] == 'dir') {
+                    // 停用/未安装的插件不注册路由
+                    if (!isset($active[pathinfo($v['path_name'], PATHINFO_FILENAME)])) {
+                        continue;
+                    }
                     $route_file = join(DIRECTORY_SEPARATOR, [$v['path_name'], 'route.php']);
                     if (is_file($route_file)) {
                         $this->loadRoutesFrom($route_file);;
@@ -352,9 +401,14 @@ class Service extends \think\Service
     {
         // 配置
         $addons_dir = $this->getAddonsDirList();
+        $active     = $this->activeAddonMap();
         if (!empty($addons_dir)) {
             foreach ($addons_dir as $k => $v) {
                 if ($v['type'] == 'dir') {
+                    // 停用/未安装的插件不加载控制台配置
+                    if (!isset($active[pathinfo($v['path_name'], PATHINFO_FILENAME)])) {
+                        continue;
+                    }
                     $console_file = join(DIRECTORY_SEPARATOR, [$v['path_name'], 'console.php']);
                     if (is_file($console_file)) {
                         $commands_config = include_once $console_file;
@@ -381,9 +435,14 @@ class Service extends \think\Service
     {
         // 配置
         $addons_dir = $this->getAddonsDirList();
+        $active     = $this->activeAddonMap();
         if (!empty($addons_dir)) {
             foreach ($addons_dir as $k => $v) {
                 if ($v['type'] == 'dir') {
+                    // 停用/未安装的插件不加载函数文件
+                    if (!isset($active[pathinfo($v['path_name'], PATHINFO_FILENAME)])) {
+                        continue;
+                    }
                     $fun_file = join(DIRECTORY_SEPARATOR, [$v['path_name'], 'fun.php']);
                     if (is_file($fun_file)) {
                         include_once($fun_file);
@@ -401,9 +460,14 @@ class Service extends \think\Service
     {
         // 配置
         $addons_dir = $this->getAddonsDirList();
+        $active     = $this->activeAddonMap();
         if (!empty($addons_dir)) {
             foreach ($addons_dir as $k => $v) {
                 if ($v['type'] == 'dir') {
+                    // 停用/未安装的插件不加载命令
+                    if (!isset($active[pathinfo($v['path_name'], PATHINFO_FILENAME)])) {
+                        continue;
+                    }
                     $command_file = join(DIRECTORY_SEPARATOR, [$v['path_name'], 'command.php']);
                     if (is_file($command_file)) {
                         $commandArr = include_once $command_file;

@@ -1,9 +1,17 @@
 ### ThinkPHP 8.0.0+ Addons Package
 
-当前版本：`v1.2.6`
+当前版本：`v1.2.7`
 
 #### 更新日志
 
+**v1.2.7**（2026-12-01）
+- **停用/未安装的插件不再注册钩子监听器**：`Service::autoload()` 原先对 `addons/` 下所有含 `Plugin.php` 的目录一视同仁，插件停用或卸载后（代码已搬回插件目录）其 `Plugin.php` 里基类之外的方法仍被登记成同名事件监听器，宿主触发同名钩子时照样被调到——监听器指向的类可能已经半残，属于「停用了还在跑」。现在只登记 `info.json` 里 `install` 与 `status` 都非空的插件
+- 状态来源不经过 `addons_list` 缓存，**直读各插件的 `info.json`**（新增私有方法 `activeAddonMap()`，每请求只算一次）：那个缓存被后台清空后，`get_addons_list()` 会走一遍全目录递归扫描（7 个插件 395 个文件实测 130 毫秒），而本方法在启动期被调用，替后台买单的会是下一个普通请求；7 个小文件直接读约几十微秒，也不存在缓存滞后误判
+
+- **函数文件、路由文件、服务绑定、命令、控制台配置也按同一份启用名单过滤**（`loadFun()` / `loadRoutes()` / `loadService()` / `loadCommand()` / `loadConfig()`）：此前只有钩子看了启用状态，这五类仍对停用插件生效——插件带 `fun.php` 时，停用后里面的函数照样全局定义（与别的插件重名会致命报错）；`route.php` 的路由、`service.json` 的绑定、`command.php` 与 `console.php` 的命令同样照旧生效。现在停用一个插件，它的六类运行时挂载一起停
+- **去掉 hooks 缓存**：`Service::loadEvent()` 不再读写 `Cache::get('hooks')` / `Cache::set('hooks')`。原缓存没有失效点，导致「启用/停用插件」「给 `Plugin.php` 新增或删除钩子方法」在非调试模式下长期不生效，只能手工清 `runtime/cache`；现在每请求直接取 `addons.hooks` 配置（该配置已由 `autoload()` 每请求按当前插件目录重建），少一次缓存文件读写，状态变更下一请求即生效
+- 兼容性：`config/addons.php` 里 `autoload=false` 手工配置 hooks 的场景不受影响（仍按配置注册）；行为变化两处——停用插件不再触发自身钩子（`AddonsInit` 同样不再触发，属预期），停用插件目录里的 `fun.php` / `route.php` / `service.json` / `command.php` / `console.php` 也不再加载（因此插件的 `uninstall()` 不要依赖 `fun.php` 里定义的函数，需要在停用状态下卸载的场景请把用到的函数搬进 `Plugin.php` 或类里）；旧 `hooks` 缓存键此后无人读取，留着无害，清一次缓存即消失
+- `Version::VERSION` 同步更新为 `1.2.7`（与 tag 同步）
 **v1.2.6**（2026-12-01）
 - **启动提速：`Service::getAddonsDirList()` 改轻量扫描，后台与前台每个请求省约 130 毫秒**：原实现调 `FileHelper::getFolder()`，会为插件目录下每个子目录递归遍历全部子文件计算体积，并采集 20 项元数据（体积、atime/mtime/ctime、可读可写、inode、owner 等）；而本类 6 处调用（`loadService`/`autoload`/`loadRoutes`/`loadCommand`/`loadFun`/`loadConfig`）实际只用到 `type` 与 `path_name` 两个字段。7 个插件、395 个文件的实测代价是每请求 130 毫秒，且属固定成本——插件越多越慢
 - 新增私有方法 `scanAddonsDir()`：`realpath` + `scandir` 只取目录项，返回 `type`/`name`/`path_name` 三项，实测 1.3 毫秒；新旧实现返回的插件目录路径集合逐个比对完全一致
